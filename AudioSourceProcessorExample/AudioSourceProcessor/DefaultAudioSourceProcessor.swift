@@ -211,7 +211,7 @@ final class DefaultAudioSourceProcessor: BaseAudioSourceProcessor
             descriptorRange = maxD - minD
         } else {
             // Flat signal — build a valid source with no onsets and return it.
-            return buildAudioSource(
+            return try buildAudioSource(
                 url: audioURL,
                 sampleRate: sampleRate,
                 channelCount: channelCount,
@@ -403,7 +403,7 @@ final class DefaultAudioSourceProcessor: BaseAudioSourceProcessor
         }
         
         // MARK: - Pass 7: Normalise loudness across all frames
-        return buildAudioSource(
+        return try buildAudioSource(
             url:          audioURL,
             sampleRate:   sampleRate,
             channelCount: channelCount,
@@ -463,7 +463,7 @@ final class DefaultAudioSourceProcessor: BaseAudioSourceProcessor
         fps:          Double,
         frames:       [AudioFrame],
         averageBPM:   Float
-    ) -> AudioSource {
+    ) throws -> AudioSource {
         
         var maximumRMS:       Float = 0
         var maximumLoudnessDB: Float = -140.0
@@ -498,6 +498,95 @@ final class DefaultAudioSourceProcessor: BaseAudioSourceProcessor
             let volRange = maximumLoudnessDB - (-140.0)
             let currentVal = frame.loudnessDB - (-140.0)
             frame.relativeLoudnessNormalized = volRange > 0 ? currentVal / volRange : 0
+        }
+
+        let frameAnalyzer: AdvancedAudioFrameAnalyzer
+        if let createdFrameAnalyzer = AdvancedAudioFrameAnalyzer()
+        {
+            frameAnalyzer = createdFrameAnalyzer
+        }
+        else
+        {
+            throw NSError(
+                domain: "DefaultAudioSourceProcessor",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "The FFT analyzer could not be created."]
+            )
+        }
+
+        var maximumBandEnergies = AudioBandEnergies()
+        var maximumSpectralFlux: Float = 0
+
+        for analysisFrameIndex in 0 ..< frames.count
+        {
+            var analysisSamples: [Float] = []
+            analysisSamples.reserveCapacity(frameAnalyzer.fftSize)
+            var sourceFrameIndex = analysisFrameIndex
+
+            while analysisSamples.count < frameAnalyzer.fftSize && sourceFrameIndex < frames.count
+            {
+                let sourceSamples = frames[sourceFrameIndex].samples
+                let remainingSampleCount = frameAnalyzer.fftSize - analysisSamples.count
+
+                if sourceSamples.count <= remainingSampleCount
+                {
+                    analysisSamples.append(contentsOf: sourceSamples)
+                }
+                else
+                {
+                    analysisSamples.append(
+                        contentsOf: sourceSamples[0 ..< remainingSampleCount]
+                    )
+                }
+
+                sourceFrameIndex += 1
+            }
+
+            let analysisFeatures = frameAnalyzer.analyzeSamples(
+                analysisSamples,
+                sampleRate: sampleRate
+            )
+            frames[analysisFrameIndex].analysisFeatures = analysisFeatures
+            maximumBandEnergies.mergeMax(analysisFeatures.bandEnergies)
+            maximumSpectralFlux = max(
+                maximumSpectralFlux,
+                analysisFeatures.spectralFlux
+            )
+        }
+
+        var peakHeldRMS: Float = 0
+        var peakHeldFlux: Float = 0
+        var fastEnvelope: Float = 0
+        var mediumEnvelope: Float = 0
+        var slowEnvelope: Float = 0
+        let peakRelease: Float = 0.88
+        let fastRelease: Float = 0.45
+        let mediumRelease: Float = 0.82
+        let slowRelease: Float = 0.96
+
+        for frame in frames
+        {
+            var analysisFeatures = frame.analysisFeatures
+            analysisFeatures.bandEnergiesNormalized = analysisFeatures.bandEnergies.normalized(
+                maxima: maximumBandEnergies
+            )
+            analysisFeatures.spectralFluxNormalized = maximumSpectralFlux > 0
+                ? analysisFeatures.spectralFlux / maximumSpectralFlux
+                : 0
+            peakHeldRMS = max(frame.rmsNormalized, peakHeldRMS * peakRelease)
+            peakHeldFlux = max(
+                analysisFeatures.spectralFluxNormalized,
+                peakHeldFlux * peakRelease
+            )
+            fastEnvelope = max(frame.rmsNormalized, fastEnvelope * fastRelease)
+            mediumEnvelope = max(frame.rmsNormalized, mediumEnvelope * mediumRelease)
+            slowEnvelope = max(frame.rmsNormalized, slowEnvelope * slowRelease)
+            analysisFeatures.peakHeldRMS = peakHeldRMS
+            analysisFeatures.peakHeldFlux = peakHeldFlux
+            analysisFeatures.fastEnvelope = fastEnvelope
+            analysisFeatures.mediumEnvelope = mediumEnvelope
+            analysisFeatures.slowEnvelope = slowEnvelope
+            frame.analysisFeatures = analysisFeatures
         }
         
         let audioSource              = AudioSource(fps: fps)

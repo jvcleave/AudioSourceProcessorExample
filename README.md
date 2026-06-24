@@ -1,155 +1,238 @@
 # AudioSourceProcessorExample
 
-Example macOS app showing how to use `DefaultAudioSourceProcessor` to analyze an audio source (audio file or video file with an audio track), generate an `AudioSource`, and visualize onset hits during playback.
+A macOS sample app for generating audio-analysis frames from either an audio file or the default microphone input.
 
-<img width="988" height="884" alt="image" src="https://github.com/user-attachments/assets/06037b22-39d9-4596-887b-b3a370bf3860" />
+The project demonstrates two related paths:
 
-## What This Repo Demonstrates
+- `DefaultAudioSourceProcessor` analyzes a finite audio file and returns a completed `AudioSource`.
+- `LiveAudioAnalyzer` analyzes microphone input continuously and emits live frame snapshots.
 
-- Selecting an audio or video file from SwiftUI (`ContentView`)
-- Extracting audio from video (`VideoAudioExtractor`) when needed
-- Running analysis with `DefaultAudioSourceProcessor`
-- Producing an `AudioSource` summary (duration, BPM, loudness, RMS, onsets, etc.)
-- Visualizing onset hits during playback with threshold filtering (RMS and loudness)
+Both paths produce the same core frame data so an app can build UI, triggering, visualization, or routing logic from one shared `AudioFrame` model.
 
-## Main Types
+## Screenshots
 
-- `DefaultAudioSourceProcessor`
-  - Concrete processor implementation that analyzes audio and detects onsets.
-- `BaseAudioSourceProcessor`
-  - Base class for custom processors.
-- `AudioSource`
-  - Output model containing frame-by-frame analysis data and aggregate metrics.
-- `AudioFrame`
-  - Per-frame analysis values (RMS, loudness, onset metadata).
-- `AudioOnset`
-  - Onset/transient metadata for detected hits.
-- `AudioSourcePlaybackRunner`
-  - Minimal non-UI player that prints frame and onset data to the console during playback.
+### Live input
+
+<img width="993" height="939" alt="Live audio analysis screen" src="https://github.com/user-attachments/assets/43bed6d1-7cdd-4ae4-b8a2-868d5e28e5f6" />
+
+### Audio file analysis
+
+<img width="1195" height="1346" alt="Audio file analysis screen" src="https://github.com/user-attachments/assets/d59565e4-9eba-4479-a054-47418d47f246" />
 
 ## Running the Example
 
-- Open `AudioSourceProcessorExample.xcodeproj` in Xcode.
-- Build and run the macOS app.
-- Enter an `FPS` value (analysis frame rate).
-- Click `Select Audio or Video`.
-- Pick a file.
-- The app will:
-  - extract audio if the file is a video
-  - run `DefaultAudioSourceProcessor`
-  - show a summary of the generated `AudioSource`
-  - show a playback visualizer with onset hit feedback
+1. Open `AudioSourceProcessorExample.xcodeproj`.
+2. Build and run the macOS app.
+3. Enter the desired analysis FPS.
+4. Choose one source:
+   - `LIVE` requests microphone permission and starts the default input device.
+   - `AUDIO FILE` opens a read-only audio importer and analyzes the selected file.
+5. Use `Change Source` to stop the active source and return to source selection.
 
-## Using `DefaultAudioSourceProcessor`
+The app target enables sandboxed audio input and provides `NSMicrophoneUsageDescription`. If microphone access is denied or the default input is unavailable, live mode reports the error and does not start capture.
 
-The app currently creates and uses `DefaultAudioSourceProcessor` in `ContentView`:
+## Analysis Data
+
+Each `AudioFrame` includes:
+
+- RMS and normalized RMS
+- Loudness in dB and normalized loudness
+- Onset metadata
+- Sub-bass, bass, low-mid, mid, and high-band energies
+- Spectral flux and spectral centroid
+- Peak-held RMS and spectral flux
+- Fast, medium, and slow envelopes
+
+The UI displays the normalized meter value and the lane range for each analysis source:
+
+| Lane | Displayed range | Notes |
+| --- | --- | --- |
+| RMS | `0…1 normalized` | File mode normalizes against the loudest file frame. Live mode normalizes against the rolling live window. |
+| Loud | `0…1 meter, -60…0 dB` | Meter value is normalized from dB. The value label shows dB in live mode. |
+| Sub | `20…60 Hz, 0…1` | Normalized sub-bass band energy. |
+| Bass | `60…250 Hz, 0…1` | Normalized bass band energy. |
+| Low Mid | `250…500 Hz, 0…1` | Normalized low-mid band energy. |
+| Mid | `500…2000 Hz, 0…1` | Normalized mid-band energy. |
+| High | `2000…20000 Hz, 0…1` | Normalized high-band energy, capped by Nyquist. |
+| Flux | `0…1 normalized` | Normalized spectral flux. |
+| Centroid | `0…Nyquist Hz, 0…1` | Spectral centroid normalized against Nyquist. |
+| Peak RMS | `0…1 peak hold` | Released peak hold from normalized RMS. |
+| Peak Flux | `0…1 peak hold` | Released peak hold from normalized spectral flux. |
+| Fast Env | `0…1 envelope` | Fast-release envelope from normalized RMS. |
+| Med Env | `0…1 envelope` | Medium-release envelope from normalized RMS. |
+| Slow Env | `0…1 envelope` | Slow-release envelope from normalized RMS. |
+
+File analysis normalizes against the complete source. Live analysis uses a rolling 180-frame window because future samples and whole-source maxima are unavailable.
+
+## Main Types
+
+### `AudioSource`
+
+`AudioSource` is the completed offline analysis result. It contains source metadata, aggregate values, and an ordered `frames` array.
+
+Important fields:
+
+- `sampleRate`
+- `durationSeconds`
+- `fps`
+- `frames`
+- `averageBPM`
+- `averageRMS`
+- `averageLoudnessDB`
+- `maxLoudnessDB`
+- `audioFileURL`
+
+### `AudioFrame`
+
+`AudioFrame` is the shared per-frame model used by the file processor and live display path.
+
+Important fields:
+
+- `index`
+- `samples`
+- `rms`
+- `rmsNormalized`
+- `loudnessDB`
+- `loudnessNormalized`
+- `relativeLoudnessNormalized`
+- `onset`
+- `onsets`
+- `analysisFeatures`
+
+### `AudioAnalysisFeatures`
+
+`AudioAnalysisFeatures` holds the advanced values attached to each frame:
+
+- `bandEnergies`
+- `bandEnergiesNormalized`
+- `spectralFlux`
+- `spectralFluxNormalized`
+- `spectralCentroid`
+- `spectralCentroidNormalized`
+- `peakHeldRMS`
+- `peakHeldFlux`
+- `fastEnvelope`
+- `mediumEnvelope`
+- `slowEnvelope`
+
+### `DefaultAudioSourceProcessor`
+
+The offline processor. It decodes an audio file, converts it to mono, creates analysis frames at the requested FPS, detects onsets, computes summary values, and populates `AudioFrame.analysisFeatures`.
 
 ```swift
-private let processor = DefaultAudioSourceProcessor()
+let processor = DefaultAudioSourceProcessor()
+let audioSource = try await processor.processURL(audioURL, fps: 30)
 ```
 
-And then calls:
+Example frame access:
 
 ```swift
-let source = try await processor.processURL(audioURL, fps: fps)
+if let frame = audioSource?.frames.first {
+    let rms = frame.rmsNormalized
+    let loudnessDB = frame.loudnessDB
+    let bass = frame.analysisFeatures.bandEnergiesNormalized.bass
+    let flux = frame.analysisFeatures.spectralFluxNormalized
+    let fastEnvelope = frame.analysisFeatures.fastEnvelope
+}
 ```
 
-`processURL(_:fps:)` returns an optional `AudioSource` containing:
+### `LiveAudioAnalyzer`
 
-- `frames` with per-frame measurements
-- onset data (`AudioOnset`) attached to frames where onsets are found
-- summary metrics (`averageBPM`, `averageRMS`, `averageLoudnessDB`, etc.)
-
-## Minimal Console Playback Runner
-
-This repo also includes `AudioSourcePlaybackRunner`, a minimal helper that:
-
-- plays `audioSource.audioFileURL`
-- prints frame data to the console as playback advances
-- prints onset hits when playback crosses frames with detected onsets
-
-Example usage:
+The live analyzer. It is a nonisolated service built on `AVAudioEngine` input taps. It requests microphone access, captures microphone buffers, performs DSP on a dedicated serial queue, and emits immutable `LiveAudioAnalysisSnapshot` values.
 
 ```swift
-guard let source = try await processor.processURL(audioURL, fps: fps) else { return }
+let analyzer = LiveAudioAnalyzer()
 
-let runner = AudioSourcePlaybackRunner(audioSource: source)
-try runner.start()
+try await analyzer.start(fps: 30) { snapshot in
+    print(snapshot.rmsNormalized)
+    print(snapshot.analysisFeatures.spectralFluxNormalized)
+}
+
+analyzer.stop()
 ```
 
-Important:
+`LiveAudioAnalyzer` is intentionally not a `BaseAudioSourceProcessor` subclass. `BaseAudioSourceProcessor` accepts a finite URL and returns a completed `AudioSource`; live capture is an open-ended stream.
 
-- Keep a strong reference to `runner` while playback is active (for example, store it on a view model or controller property).
-- `AudioSourcePlaybackRunner` prints to the Xcode console using `print(...)`.
+### `LiveAudioViewModel`
 
-## Implementing Your Own `BaseAudioSourceProcessor`
+The sample SwiftUI display layer. It is isolated to the MainActor, receives snapshots from `LiveAudioAnalyzer`, creates the current display `AudioFrame`, and owns formatted strings for the UI.
 
-Create a subclass of `BaseAudioSourceProcessor` and override `processURL(_:fps:)`.
+This is sample-app code, not required by the processor layer. Implementors can keep `LiveAudioAnalyzer` and build their own UI model around the emitted snapshots.
 
-### Minimal shape
+## Using the Processor Code in Another App
+
+For offline file analysis, copy or depend on:
+
+- `AudioSource.swift`
+- `AudioSourceProcessing.swift`
+- `BaseAudioSourceProcessor.swift`
+- `DefaultAudioSourceProcessor.swift`
+- `AdvancedAudioFrameAnalyzer.swift`
+
+For live microphone analysis, also include:
+
+- `LiveAudioAnalyzer.swift`
+
+For the sample SwiftUI live display, include:
+
+- `LiveAudioViewModel.swift`
+
+Framework requirements:
+
+- `AVFoundation` / `AVFAudio` for file decoding, playback-related audio types, and live capture.
+- `Accelerate` for FFT and vectorized DSP.
+- `Observation` and `SwiftUI` only for the sample UI/view-model layer.
+
+If your app is sandboxed and uses live input, enable audio input and provide a microphone usage description:
+
+- `ENABLE_RESOURCE_ACCESS_AUDIO_INPUT = YES`
+- `NSMicrophoneUsageDescription`
+
+If your app uses file import, make sure selected files are accessed with the appropriate security-scoped resource handling before processing.
+
+## File Mode Behavior
+
+After file analysis, the sample app shows:
+
+- Source summary values
+- Populated-frame count
+- Peak normalized values for every analysis lane
+- Playback controls
+- Onset markers and threshold filtering
+- An optional console runner that prints frames and onsets
+
+The console runner must remain strongly referenced while playback is active. `ContentView` manages that lifetime in this example.
+
+## Live Mode Behavior
+
+Live mode shows the latest frame from the microphone stream. Values are rolling-normalized, so the displayed range adapts as new input arrives.
+
+When leaving live mode, call `stop()` to remove the input tap, stop the audio engine, clear analysis state, and release the snapshot callback.
+
+## Implementing Another File Processor
+
+Create another `BaseAudioSourceProcessor` subclass and override `processURL(_:fps:)`:
 
 ```swift
-import AVFoundation
-
-final class MyAudioSourceProcessor: BaseAudioSourceProcessor {
-    override func processURL(_ audioURL: URL, fps: Double) async throws -> AudioSource? {
-        guard fps > 0 else { return nil }
-
-        let source = AudioSource(fps: fps)
-        source.audioFileURL = audioURL
-
-        // Build frames and onsets here...
-        // source.frames = [...]
-        // source.averageBPM = ...
-        // source.averageRMS = ...
-
-        return source
+final class CustomAudioSourceProcessor: BaseAudioSourceProcessor
+{
+    override func processURL(
+        _ audioURL: URL,
+        fps: Double
+    ) async throws -> AudioSource?
+    {
+        // Decode the file and return a completed AudioSource.
+        return nil
     }
 }
 ```
 
-## What Your Custom Processor Needs To Do
+As long as the processor returns a valid `AudioSource`, the existing file summary and playback visualizer can consume it.
 
-- Read/decode the audio file into sample data (for example with `AVAudioFile`)
-- Step through the audio at your chosen analysis rate (`fps`)
-- Create an `AudioFrame` for each analysis frame
-- Compute the values you care about (RMS, loudness, spectral features, etc.)
-- Detect onsets/transients and attach an `AudioOnset` to matching frames
-- Fill summary values on `AudioSource` (duration, averages, BPM estimate if desired)
+## Notes for Implementors
 
-## Recommended Implementation Pattern
-
-- Use `BaseAudioSourceProcessor` as the shared base for processor types
-- Keep `processURL(_:fps:)` focused on:
-  - audio decode
-  - feature extraction
-  - onset detection
-  - `AudioSource` assembly
-- Reuse `VideoAudioExtractor` if your input may be video files
-- Keep UI code (`ContentView`, visualizer) independent from your detection logic so you can swap processors easily
-
-## Swapping In Your Custom Processor
-
-In `ContentView`, replace:
-
-```swift
-private let processor = DefaultAudioSourceProcessor()
-```
-
-with:
-
-```swift
-private let processor = MyAudioSourceProcessor()
-```
-
-As long as your subclass returns a valid `AudioSource`, the existing summary view and visualizer should continue to work.
-
-## Optional: Override `combineAudioFiles`
-
-`BaseAudioSourceProcessor` also provides `combineAudioFiles(urls:fps:)`, which can be overridden if you want custom behavior for:
-
-- concatenating multiple clips
-- custom export formats
-- pre-processing before analysis
-
-If you do not need custom behavior, you can inherit the default implementation.
+- Choose an FPS appropriate for the UI or trigger resolution you need. Higher FPS produces more frames and more work.
+- Live and file normalization are intentionally different because live input cannot know the future source maximum.
+- `AudioFrame.samples` contains the frame samples used by downstream UI/debug paths.
+- `AudioFrame.analysisFeatures.bandEnergies` and `spectralFlux` are raw feature values. Use the normalized fields for UI meters and threshold-style controls.
+- Onset detection is designed for a practical sample app, not a full tempo-analysis engine.

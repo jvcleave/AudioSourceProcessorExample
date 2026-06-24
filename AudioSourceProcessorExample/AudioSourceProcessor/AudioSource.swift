@@ -45,6 +45,92 @@ public class AudioSource: Codable, Identifiable
 
 }
 
+public nonisolated struct AudioBandEnergies: Codable, Equatable, Sendable
+{
+    public var subBass: Float = 0
+    public var bass: Float = 0
+    public var lowMid: Float = 0
+    public var mid: Float = 0
+    public var high: Float = 0
+
+    public init(
+        subBass: Float = 0,
+        bass: Float = 0,
+        lowMid: Float = 0,
+        mid: Float = 0,
+        high: Float = 0
+    )
+    {
+        self.subBass = subBass
+        self.bass = bass
+        self.lowMid = lowMid
+        self.mid = mid
+        self.high = high
+    }
+
+    func normalized(maxima: AudioBandEnergies) -> AudioBandEnergies
+    {
+        AudioBandEnergies(
+            subBass: maxima.subBass > 0 ? subBass / maxima.subBass : 0,
+            bass: maxima.bass > 0 ? bass / maxima.bass : 0,
+            lowMid: maxima.lowMid > 0 ? lowMid / maxima.lowMid : 0,
+            mid: maxima.mid > 0 ? mid / maxima.mid : 0,
+            high: maxima.high > 0 ? high / maxima.high : 0
+        )
+    }
+
+    mutating func mergeMax(_ bandEnergies: AudioBandEnergies)
+    {
+        subBass = max(subBass, bandEnergies.subBass)
+        bass = max(bass, bandEnergies.bass)
+        lowMid = max(lowMid, bandEnergies.lowMid)
+        mid = max(mid, bandEnergies.mid)
+        high = max(high, bandEnergies.high)
+    }
+}
+
+public nonisolated struct AudioAnalysisFeatures: Codable, Equatable, Sendable
+{
+    public var bandEnergies = AudioBandEnergies()
+    public var bandEnergiesNormalized = AudioBandEnergies()
+    public var spectralFlux: Float = 0
+    public var spectralFluxNormalized: Float = 0
+    public var spectralCentroid: Float = 0
+    public var spectralCentroidNormalized: Float = 0
+    public var peakHeldRMS: Float = 0
+    public var peakHeldFlux: Float = 0
+    public var fastEnvelope: Float = 0
+    public var mediumEnvelope: Float = 0
+    public var slowEnvelope: Float = 0
+
+    public init(
+        bandEnergies: AudioBandEnergies = AudioBandEnergies(),
+        bandEnergiesNormalized: AudioBandEnergies = AudioBandEnergies(),
+        spectralFlux: Float = 0,
+        spectralFluxNormalized: Float = 0,
+        spectralCentroid: Float = 0,
+        spectralCentroidNormalized: Float = 0,
+        peakHeldRMS: Float = 0,
+        peakHeldFlux: Float = 0,
+        fastEnvelope: Float = 0,
+        mediumEnvelope: Float = 0,
+        slowEnvelope: Float = 0
+    )
+    {
+        self.bandEnergies = bandEnergies
+        self.bandEnergiesNormalized = bandEnergiesNormalized
+        self.spectralFlux = spectralFlux
+        self.spectralFluxNormalized = spectralFluxNormalized
+        self.spectralCentroid = spectralCentroid
+        self.spectralCentroidNormalized = spectralCentroidNormalized
+        self.peakHeldRMS = peakHeldRMS
+        self.peakHeldFlux = peakHeldFlux
+        self.fastEnvelope = fastEnvelope
+        self.mediumEnvelope = mediumEnvelope
+        self.slowEnvelope = slowEnvelope
+    }
+}
+
 /// Analysis measurements for a single frame step at the chosen FPS.
 public class AudioFrame: Codable
 {
@@ -71,6 +157,8 @@ public class AudioFrame: Codable
     public var loudnessNormalized: Float = 0
     /// Loudness normalized relative to the source's observed loudest frame.
     public var relativeLoudnessNormalized: Float = 0
+    /// Advanced spectral, frequency-band, peak, and envelope measurements.
+    public var analysisFeatures = AudioAnalysisFeatures()
     /// Frame timestamp in seconds from the start of the source.
     var time: Float = 0.0
 
